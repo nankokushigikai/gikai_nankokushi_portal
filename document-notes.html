@@ -281,7 +281,8 @@
             returnTo: "document-notes.html",
             onReady: () => {
                 const sess = window.portalAuth.getSession();
-                memberId = sess && sess.memberId ? sess.memberId : null;
+                // DBの権限ルールはログインアカウントのIDで本人を判定する（名簿IDは使わない）
+                memberId = sess && sess.authUserId ? sess.authUserId : null;
                 if (!memberId) {
                     document.getElementById("notes-container").innerHTML =
                         `<p class="text-center text-gray-400 py-10">ログイン情報が取得できませんでした。</p>`;

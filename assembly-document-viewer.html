@@ -367,7 +367,7 @@
         let termLookupRows = [];
         let lastSelectionRect = null;
         let suppressSelectionAutoCloseUntil = 0;
-        let documentNotesHasPageNumber = null;
+        let savedNoteText = "";
         let pendingInkClearMode = "all";
 
         function markSelectionPopoverInteraction() {
@@ -613,19 +613,13 @@
             return sess && sess.memberId ? sess.memberId : null;
         }
 
-        function getNoteOwnerCandidates() {
+        // メモ・タグ・手書きの持ち主ID（ログインアカウントのID）。
+        // DBの権限ルール(current_member_id())がこのIDと一致する行だけを許可する。名簿IDは使わない。
+        function getNoteOwnerId() {
             const sess = window.portalAuth && typeof window.portalAuth.getSession === "function"
                 ? window.portalAuth.getSession()
                 : null;
-            if (!sess) {
-                return [];
-            }
-
-            const raw = [sess.memberId, sess.authUserId]
-                .map((v) => String(v || "").trim())
-                .filter(Boolean);
-
-            return Array.from(new Set(raw));
+            return sess && sess.authUserId ? sess.authUserId : null;
         }
 
         function setMemoStatus(message) {
@@ -1073,11 +1067,6 @@
                 return error;
             }
             return error.message || error.details || error.hint || "不明なエラー";
-        }
-
-        function isPageNumberMissingError(error) {
-            const msg = formatSupabaseError(error).toLowerCase();
-            return msg.includes("page_number") || msg.includes("column") || msg.includes("schema cache");
         }
 
         function getTagPinLayer() {
@@ -1635,7 +1624,11 @@
                 return;
             }
 
-            await saveTextNote({ quiet: true });
+            if (isMemoDirty() && !(await saveTextNote({ quiet: true }))) {
+                setMemoStatus("メモ保存エラー");
+                window.alert("メモを保存できませんでした。入力内容を残すため、ページを移動しません。");
+                return;
+            }
 
             syncCurrentPageInkToStore();
             currentPageNumber = bounded;
@@ -1653,8 +1646,8 @@
             resetInkData();
             setInkStatus("手書き読込中...");
 
-            const ownerCandidates = getNoteOwnerCandidates();
-            if (ownerCandidates.length === 0) {
+            const ownerId = getNoteOwnerId();
+            if (!ownerId) {
                 setInkStatus("(ログイン情報なし)");
                 return;
             }
@@ -1669,7 +1662,7 @@
                 const { data, error } = await supabase
                     .from("document_ink_notes")
                     .select("ink_payload, updated_at")
-                    .in("member_id", ownerCandidates)
+                    .eq("member_id", ownerId)
                     .eq("session_id", currentSessionId)
                     .eq("document_name", currentFileName)
                     .order("updated_at", { ascending: false })
@@ -1699,12 +1692,17 @@
             }
         }
 
+        function isMemoDirty() {
+            return document.getElementById("memo-textarea").value !== savedNoteText;
+        }
+
         async function loadTextNote() {
-            const memberId = getNoteMemberId();
+            const memberId = getNoteOwnerId();
             const textarea = document.getElementById("memo-textarea");
             const pageNumber = Number(currentPageNumber || 1);
 
             textarea.value = "";
+            savedNoteText = "";
 
             if (!memberId) {
                 setMemoStatus("(ログイン情報なし)");
@@ -1720,55 +1718,26 @@
 
             try {
                 const supabase = getNoteClient();
-                let data = null;
+                const { data, error } = await supabase
+                    .from("document_notes")
+                    .select("note_text, updated_at")
+                    .eq("member_id", memberId)
+                    .eq("session_id", currentSessionId)
+                    .eq("document_name", currentFileName)
+                    .eq("page_number", pageNumber)
+                    .maybeSingle();
 
-                if (documentNotesHasPageNumber !== false) {
-                    const pageResult = await supabase
-                        .from("document_notes")
-                        .select("note_text, updated_at")
-                        .eq("member_id", memberId)
-                        .eq("session_id", currentSessionId)
-                        .eq("document_name", currentFileName)
-                        .eq("page_number", pageNumber)
-                        .maybeSingle();
-
-                    if (pageResult.error) {
-                        if (isPageNumberMissingError(pageResult.error)) {
-                            documentNotesHasPageNumber = false;
-                        } else {
-                            throw pageResult.error;
-                        }
-                    } else {
-                        documentNotesHasPageNumber = true;
-                        data = pageResult.data;
-                    }
-                }
-
-                if (documentNotesHasPageNumber === false) {
-                    const legacyResult = await supabase
-                        .from("document_notes")
-                        .select("note_text, updated_at")
-                        .eq("member_id", memberId)
-                        .eq("session_id", currentSessionId)
-                        .eq("document_name", currentFileName)
-                        .maybeSingle();
-
-                    if (legacyResult.error) {
-                        throw legacyResult.error;
-                    }
-                    data = legacyResult.data;
+                if (error) {
+                    throw error;
                 }
 
                 if (data && data.note_text) {
                     textarea.value = data.note_text;
+                    savedNoteText = textarea.value;
                     const dt = new Date(data.updated_at).toLocaleString("ja-JP", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" });
-                    setMemoStatus(documentNotesHasPageNumber === false
-                        ? `最終保存: ${dt}（資料単位）`
-                        : `最終保存: ${dt}（${pageNumber}ページ）`);
+                    setMemoStatus(`最終保存: ${dt}（${pageNumber}ページ）`);
                 } else {
-                    setMemoStatus(documentNotesHasPageNumber === false
-                        ? "未保存（資料単位）"
-                        : `未保存（${pageNumber}ページ）`);
+                    setMemoStatus(`未保存（${pageNumber}ページ）`);
                 }
             } catch (error) {
                 console.warn("テキストメモ読込エラー:", error);
@@ -1778,7 +1747,7 @@
 
         async function saveTextNote(options = {}) {
             const quiet = !!options.quiet;
-            const memberId = getNoteMemberId();
+            const memberId = getNoteOwnerId();
             const textarea = document.getElementById("memo-textarea");
             const saveBtn = document.getElementById("memo-save-btn");
             const pageNumber = Number(currentPageNumber || 1);
@@ -1796,53 +1765,26 @@
             try {
                 const supabase = getNoteClient();
                 const now = new Date().toISOString();
-                let error = null;
-
-                if (documentNotesHasPageNumber !== false) {
-                    const pageResult = await supabase
-                        .from("document_notes")
-                        .upsert({
-                            member_id: memberId,
-                            session_id: currentSessionId,
-                            document_name: currentFileName,
-                            page_number: pageNumber,
-                            note_text: textarea.value,
-                            updated_at: now
-                        }, { onConflict: "member_id,session_id,document_name,page_number" });
-
-                    if (pageResult.error) {
-                        if (isPageNumberMissingError(pageResult.error)) {
-                            documentNotesHasPageNumber = false;
-                        } else {
-                            throw pageResult.error;
-                        }
-                    } else {
-                        documentNotesHasPageNumber = true;
-                    }
-                }
-
-                if (documentNotesHasPageNumber === false) {
-                    const legacyResult = await supabase
-                        .from("document_notes")
-                        .upsert({
-                            member_id: memberId,
-                            session_id: currentSessionId,
-                            document_name: currentFileName,
-                            note_text: textarea.value,
-                            updated_at: now
-                        }, { onConflict: "member_id,session_id,document_name" });
-                    error = legacyResult.error;
-                }
+                const noteText = textarea.value;
+                const { error } = await supabase
+                    .from("document_notes")
+                    .upsert({
+                        member_id: memberId,
+                        session_id: currentSessionId,
+                        document_name: currentFileName,
+                        page_number: pageNumber,
+                        note_text: noteText,
+                        updated_at: now
+                    }, { onConflict: "member_id,session_id,document_name,page_number" });
 
                 if (error) {
                     throw error;
                 }
 
-                const dt = new Date(now).toLocaleString("ja-JP", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" });
+                savedNoteText = noteText;
                 if (!quiet) {
-                    setMemoStatus(documentNotesHasPageNumber === false
-                        ? `最終保存: ${dt}（資料単位）`
-                        : `最終保存: ${dt}（${pageNumber}ページ）`);
+                    const dt = new Date(now).toLocaleString("ja-JP", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" });
+                    setMemoStatus(`最終保存: ${dt}（${pageNumber}ページ）`);
                 }
                 return true;
             } catch (error) {
@@ -1950,7 +1892,7 @@
         }
 
         async function updateDocumentTagText(tagId, tagText) {
-            const memberId = getNoteMemberId();
+            const memberId = getNoteOwnerId();
             const text = (tagText || "").trim();
             if (!memberId || !Number.isFinite(Number(tagId)) || !text) {
                 return false;
@@ -1984,7 +1926,7 @@
         }
 
         async function deleteDocumentTag(tagId) {
-            const memberId = getNoteMemberId();
+            const memberId = getNoteOwnerId();
             if (!memberId || !Number.isFinite(Number(tagId))) {
                 return false;
             }
@@ -2013,7 +1955,7 @@
         }
 
         async function loadTagList() {
-            const memberId = getNoteMemberId();
+            const memberId = getNoteOwnerId();
             if (!memberId) {
                 renderTagList([]);
                 setTagStatus("(ログイン情報なし)");
@@ -2049,7 +1991,7 @@
         }
 
         async function saveDocumentTag(tagText, position = null) {
-            const memberId = getNoteMemberId();
+            const memberId = getNoteOwnerId();
             const saveBtn = document.getElementById("tag-float-save-btn");
             const text = (tagText || "").trim();
 
@@ -2232,17 +2174,14 @@
         async function saveInkNote(options = {}) {
             const quiet = !!options.quiet;
             const allowEmpty = !!options.allowEmpty;
-            const ownerCandidates = getNoteOwnerCandidates();
-            if (ownerCandidates.length === 0 || !currentSessionId || !currentFileName) {
+            const ownerId = getNoteOwnerId();
+            if (!ownerId || !currentSessionId || !currentFileName) {
                 const errMsg = "保存対象の情報が不足しています";
                 // 重要なエラーは quiet を無視して表示
                 setInkStatus(errMsg);
-                console.warn("手書きメモ保存エラー:", { ownerCandidates, currentSessionId, currentFileName });
+                console.warn("手書きメモ保存エラー:", { ownerId, currentSessionId, currentFileName });
                 return false;
             }
-
-            const primaryOwner = ownerCandidates[0];
-            const fallbackOwner = ownerCandidates.length > 1 ? ownerCandidates[1] : null;
 
             const inkPayload = buildInkPayloadForSave();
             const pageKeys = Object.keys(inkPayload.pages || {});
@@ -2256,22 +2195,12 @@
 
                 try {
                     const supabase = getNoteClient();
-                    let { error } = await supabase
+                    const { error } = await supabase
                         .from("document_ink_notes")
                         .delete()
-                        .eq("member_id", primaryOwner)
+                        .eq("member_id", ownerId)
                         .eq("session_id", currentSessionId)
                         .eq("document_name", currentFileName);
-
-                    if (error && fallbackOwner) {
-                        const fallback = await supabase
-                            .from("document_ink_notes")
-                            .delete()
-                            .eq("member_id", fallbackOwner)
-                            .eq("session_id", currentSessionId)
-                            .eq("document_name", currentFileName);
-                        error = fallback.error;
-                    }
 
                     if (error) {
                         throw error;
@@ -2297,28 +2226,15 @@
             try {
                 const supabase = getNoteClient();
                 const now = new Date().toISOString();
-                let { error } = await supabase
+                const { error } = await supabase
                     .from("document_ink_notes")
                     .upsert({
-                        member_id: primaryOwner,
+                        member_id: ownerId,
                         session_id: currentSessionId,
                         document_name: currentFileName,
                         ink_payload: inkPayload,
                         updated_at: now
                     }, { onConflict: "member_id,session_id,document_name" });
-
-                if (error && fallbackOwner) {
-                    const fallback = await supabase
-                        .from("document_ink_notes")
-                        .upsert({
-                            member_id: fallbackOwner,
-                            session_id: currentSessionId,
-                            document_name: currentFileName,
-                            ink_payload: inkPayload,
-                            updated_at: now
-                        }, { onConflict: "member_id,session_id,document_name" });
-                    error = fallback.error;
-                }
 
                 if (error) {
                     throw error;
@@ -2338,12 +2254,12 @@
         }
 
         async function clearInkNote() {
-            const ownerCandidates = getNoteOwnerCandidates();
+            const ownerId = getNoteOwnerId();
 
             resetInkData();
             setInkStatus("手書き削除中...");
 
-            if (ownerCandidates.length === 0 || !currentSessionId || !currentFileName) {
+            if (!ownerId || !currentSessionId || !currentFileName) {
                 setInkStatus("未保存");
                 return;
             }
@@ -2353,7 +2269,7 @@
                 const { error } = await supabase
                     .from("document_ink_notes")
                     .delete()
-                    .in("member_id", ownerCandidates)
+                    .eq("member_id", ownerId)
                     .eq("session_id", currentSessionId)
                     .eq("document_name", currentFileName);
 
@@ -2506,10 +2422,15 @@
             setInkStatus("終了前に手書きとメモを保存中...");
 
             try {
-                await Promise.all([
+                const [, memoSaved] = await Promise.all([
                     saveInkNote({ quiet: false, allowEmpty: true }),
-                    saveTextNote()
+                    isMemoDirty() ? saveTextNote() : true
                 ]);
+                if (!memoSaved) {
+                    finishBtn.disabled = false;
+                    window.alert("メモを保存できませんでした。入力内容を残すため、画面を閉じません。");
+                    return;
+                }
                 // 保存成功メッセージを少し表示した後に終了
                 await new Promise(resolve => setTimeout(resolve, 800));
             } catch (error) {

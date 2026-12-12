@@ -53,30 +53,25 @@ drop policy if exists document_tags_select_own on public.document_tags;
 create policy document_tags_select_own on public.document_tags
 for select using (
     member_id = public.current_member_id()
-    or auth.role() = 'anon'
 );
 
 drop policy if exists document_tags_insert_own on public.document_tags;
 create policy document_tags_insert_own on public.document_tags
 for insert with check (
     member_id = public.current_member_id()
-    or auth.role() = 'anon'
 );
 
 drop policy if exists document_tags_update_own on public.document_tags;
 create policy document_tags_update_own on public.document_tags
 for update using (
     member_id = public.current_member_id()
-    or auth.role() = 'anon'
 )
 with check (
     member_id = public.current_member_id()
-    or auth.role() = 'anon'
 );
 
 drop policy if exists document_tags_delete_own on public.document_tags;
 create policy document_tags_delete_own on public.document_tags
 for delete using (
     member_id = public.current_member_id()
-    or auth.role() = 'anon'
 );
