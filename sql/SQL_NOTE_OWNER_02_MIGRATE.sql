@@ -27,16 +27,18 @@ create policy note_owner_migration_deny_all on portal_backup.note_owner_migratio
 as restrictive for all to anon, authenticated
 using (false) with check (false);
 
-create temporary table owner_map on commit drop as
-select m.member_id::text as old_id, u.id::text as new_id
-from public.member_directory m
-join auth.users u on lower(trim(u.email)) = lower(trim(m.email))
-where coalesce(trim(m.email), '') <> ''
-  and (select count(*) from public.member_directory m2 where lower(trim(m2.email)) = lower(trim(m.email))) = 1
-  and (select count(*) from auth.users u2 where lower(trim(u2.email)) = lower(trim(u.email))) = 1;
+-- 一時テーブルは使わない（SQL Editorでは、後から参照できずエラーになることがある）
 
 -- テキストメモ
 insert into portal_backup.note_owner_migration (table_name, row_id, old_member_id, new_member_id)
+with owner_map as (
+    select m.member_id::text as old_id, u.id::text as new_id
+    from public.member_directory m
+    join auth.users u on lower(trim(u.email)) = lower(trim(m.email))
+    where coalesce(trim(m.email), '') <> ''
+      and (select count(*) from public.member_directory m2 where lower(trim(m2.email)) = lower(trim(m.email))) = 1
+      and (select count(*) from auth.users u2 where lower(trim(u2.email)) = lower(trim(u.email))) = 1
+)
 select 'document_notes', n.id, n.member_id, o.new_id
 from public.document_notes n
 join owner_map o on o.old_id = n.member_id
@@ -52,6 +54,14 @@ where b.table_name = 'document_notes' and b.row_id = n.id and n.member_id = b.ol
 
 -- 手書きメモ
 insert into portal_backup.note_owner_migration (table_name, row_id, old_member_id, new_member_id)
+with owner_map as (
+    select m.member_id::text as old_id, u.id::text as new_id
+    from public.member_directory m
+    join auth.users u on lower(trim(u.email)) = lower(trim(m.email))
+    where coalesce(trim(m.email), '') <> ''
+      and (select count(*) from public.member_directory m2 where lower(trim(m2.email)) = lower(trim(m.email))) = 1
+      and (select count(*) from auth.users u2 where lower(trim(u2.email)) = lower(trim(u.email))) = 1
+)
 select 'document_ink_notes', n.id, n.member_id, o.new_id
 from public.document_ink_notes n
 join owner_map o on o.old_id = n.member_id
@@ -67,6 +77,14 @@ where b.table_name = 'document_ink_notes' and b.row_id = n.id and n.member_id = 
 
 -- タグ
 insert into portal_backup.note_owner_migration (table_name, row_id, old_member_id, new_member_id)
+with owner_map as (
+    select m.member_id::text as old_id, u.id::text as new_id
+    from public.member_directory m
+    join auth.users u on lower(trim(u.email)) = lower(trim(m.email))
+    where coalesce(trim(m.email), '') <> ''
+      and (select count(*) from public.member_directory m2 where lower(trim(m2.email)) = lower(trim(m.email))) = 1
+      and (select count(*) from auth.users u2 where lower(trim(u2.email)) = lower(trim(u.email))) = 1
+)
 select 'document_tags', n.id, n.member_id, o.new_id
 from public.document_tags n
 join owner_map o on o.old_id = n.member_id
