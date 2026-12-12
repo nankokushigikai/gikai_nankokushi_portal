@@ -354,6 +354,11 @@
         let pdfDoc = null;
         let currentPageNumber = 1;
         let inkPages = {};
+        // 保存済みの手書きを読み込めるまでは false。false の間は描画・消去・保存をしない
+        let inkLoaded = false;
+        // 変更のたびに増やす。保存した版と違うときだけ保存する
+        let inkRevision = 0;
+        let inkSavedRevision = 0;
         let inkStrokes = [];
         let currentInkStroke = null;
         let currentSessionId = "";
@@ -1513,6 +1518,7 @@
                 event.preventDefault();
                 appendInkPointFromPointer(event);
                 currentInkStroke = null;
+                inkRevision += 1;
                 updateInkCanvasVisibility();
                 redrawInkCanvas();
                 syncCurrentPageInkToStore();
@@ -1529,6 +1535,30 @@
                     console.warn("リサイズ時のPDF再描画に失敗:", error);
                 });
             });
+        }
+
+        function isInkDirty() {
+            return inkRevision !== inkSavedRevision;
+        }
+
+        // 操作してよければ true。読み込めていないときは理由を表示して false
+        function ensureInkLoaded() {
+            if (inkLoaded) {
+                return true;
+            }
+            window.alert("手書きを読み込めていないため、操作できません。読み込み中の場合は少し待ち、読込エラーの場合は画面を再読み込みしてください。");
+            return false;
+        }
+
+        // 解釈できない形式のデータを「空」とみなすと上書きしてしまうため、読み込み失敗にする
+        function isReadableInkPayload(payload) {
+            if (!payload || Array.isArray(payload)) {
+                return true;
+            }
+            if (typeof payload !== "object") {
+                return false;
+            }
+            return Object.keys(payload).length === 0 || (!!payload.pages && typeof payload.pages === "object");
         }
 
         function parseInkPayload(payload) {
@@ -1643,7 +1673,9 @@
         }
 
         async function loadInkNote() {
+            inkLoaded = false;
             resetInkData();
+            inkSavedRevision = inkRevision;
             setInkStatus("手書き読込中...");
 
             const ownerId = getNoteOwnerId();
@@ -1673,7 +1705,11 @@
                 }
 
                 const row = Array.isArray(data) && data.length > 0 ? data[0] : null;
+                if (row && !isReadableInkPayload(row.ink_payload)) {
+                    throw new Error("手書きデータの形式を解釈できません");
+                }
                 inkPages = row ? parseInkPayload(row.ink_payload) : {};
+                inkLoaded = true;
                 loadCurrentPageInkFromStore();
                 inkModeEnabled = false;
                 inkVisible = true;
@@ -1688,7 +1724,7 @@
                 }
             } catch (error) {
                 console.warn("手書きメモ読込エラー:", error);
-                setInkStatus("手書き読込エラー");
+                setInkStatus("手書き読込エラー（保存していません。画面を再読み込みしてください）");
             }
         }
 
@@ -2183,6 +2219,12 @@
                 return false;
             }
 
+            if (!inkLoaded) {
+                setInkStatus("手書きを読み込めていないため、保存していません");
+                return false;
+            }
+
+            const revision = inkRevision;
             const inkPayload = buildInkPayloadForSave();
             const pageKeys = Object.keys(inkPayload.pages || {});
             if (pageKeys.length === 0) {
@@ -2206,6 +2248,7 @@
                         throw error;
                     }
 
+                    inkSavedRevision = revision;
                     if (!quiet) {
                         setInkStatus("手書きは空のため削除を保存しました");
                     }
@@ -2240,6 +2283,7 @@
                     throw error;
                 }
 
+                inkSavedRevision = revision;
                 const dt = new Date(now).toLocaleString("ja-JP", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" });
                 if (!quiet) {
                     setInkStatus(`最終保存: ${dt}（${pageKeys.length}ページ）`);
@@ -2277,6 +2321,7 @@
                     throw error;
                 }
 
+                inkSavedRevision = inkRevision;
                 setInkStatus("手書きを削除しました");
             } catch (error) {
                 console.warn("手書きメモ削除エラー:", error);
@@ -2293,6 +2338,7 @@
             }
 
             inkPages[key] = [];
+            inkRevision += 1;
             loadCurrentPageInkFromStore();
             updateInkCanvasVisibility();
             redrawInkCanvas();
@@ -2301,6 +2347,10 @@
         }
 
         function openInkClearConfirmDialog(mode) {
+            if (!ensureInkLoaded()) {
+                return;
+            }
+
             pendingInkClearMode = mode === "page" ? "page" : "all";
             const modal = document.getElementById("ink-clear-confirm-modal");
             const message = document.getElementById("ink-clear-confirm-message");
@@ -2348,6 +2398,7 @@
             }
 
             inkStrokes.pop();
+            inkRevision += 1;
             syncCurrentPageInkToStore();
             updateInkCanvasVisibility();
             redrawInkCanvas();
@@ -2355,6 +2406,10 @@
         }
 
         function setInkTool(tool) {
+            if (!ensureInkLoaded()) {
+                return;
+            }
+
             const nextTool = tool === "marker" ? "marker" : "pen";
 
             if (nextTool === "pen") {
@@ -2422,13 +2477,14 @@
             setInkStatus("終了前に手書きとメモを保存中...");
 
             try {
-                const [, memoSaved] = await Promise.all([
-                    saveInkNote({ quiet: false, allowEmpty: true }),
+                const [inkSaved, memoSaved] = await Promise.all([
+                    isInkDirty() ? saveInkNote({ quiet: false, allowEmpty: true }) : true,
                     isMemoDirty() ? saveTextNote() : true
                 ]);
-                if (!memoSaved) {
+                if (!inkSaved || !memoSaved) {
                     finishBtn.disabled = false;
-                    window.alert("メモを保存できませんでした。入力内容を残すため、画面を閉じません。");
+                    const failed = [inkSaved ? "" : "手書き", memoSaved ? "" : "メモ"].filter(Boolean).join("と");
+                    window.alert(`${failed}を保存できませんでした。内容を残すため、画面を閉じません。`);
                     return;
                 }
                 // 保存成功メッセージを少し表示した後に終了
